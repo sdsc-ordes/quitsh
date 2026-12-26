@@ -112,9 +112,10 @@ func (n *TargetNode) StatusAnyFailed() bool {
 }
 
 // PropagateExecStatus propagates the execution status forward.
+// Runners which have not run yet do not cancel the dependents.
 func (n *TargetNode) PropagateExecStatus() {
 	for _, f := range n.Forward {
-		if n.Status() != ExecStatusSuccess {
+		if n.Execution.Cancel || n.StatusAnyFailed() {
 			log.Tracef("Node '%v' propagates 'cancel' to '%v'.",
 				n.Target.ID, f.Target.ID)
 			f.Execution.Cancel = true
