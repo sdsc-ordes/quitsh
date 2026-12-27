@@ -37,6 +37,16 @@ func executeConcurrent(
 
 	tasks := make(map[target.ID]*taskflow.Task, 0)
 	for _, node := range targetNodes {
+		// Create all runners before the flow starts, to not run any target on errors.
+		stepRunners := make([][]factory.RunnerInstance, len(node.Target.Steps))
+		for stepIdx := range node.Target.Steps {
+			runners, e := createRunners(
+				runnerFactory, node, &node.Target.Steps[stepIdx], stepIdx, &opt)
+
+			stepRunners[stepIdx] = runners
+			buildError = errors.Combine(buildError, e)
+		}
+
 		tgtTask := tf.NewSubflow(node.Target.ID.String(),
 			func(sf *taskflow.Subflow) {
 				stepTasks := []*taskflow.Task{}
@@ -46,17 +56,14 @@ func executeConcurrent(
 						fmt.Sprintf("%v::step-%v", node.Target.ID, stepIdx),
 
 						func(sf *taskflow.Subflow) {
-							e := addRunnerTasks(
+							addRunnerTasks(
 								config,
 								toolchainDispatcher,
-								runnerFactory,
+								stepRunners[stepIdx],
 								rootDir,
 								sf, node,
 								&node.Target.Steps[stepIdx],
-								stepIdx,
-								&opt)
-
-							buildError = errors.Combine(buildError, e)
+								stepIdx)
 						},
 					)
 					stepTasks = append(stepTasks, stepTask)
@@ -103,48 +110,55 @@ func executeConcurrent(
 	return summary.allErrors
 }
 
-//nolint:funlen
+// createRunners creates all runners for the step `step`.
+// It returns no runners if the step is excluded by the tags.
+func createRunners(
+	runnerFactory factory.IFactory,
+	node *TargetNode,
+	step *step.Config,
+	stepIdx int,
+	opt *execOption,
+) (runners []factory.RunnerInstance, err error) {
+	if !step.Include.TagExpr.Matches(opt.Tags) {
+		log.Debugf(
+			"Target: '%v' -> step idx: '%v' excluded: expr '%v' "+
+				"does not match for tags '%q'",
+			node.Target.ID, stepIdx,
+			step.Include.TagExpr.String(), opt.Tags)
+
+		return nil, nil
+	}
+
+	if step.RunnerID != "" {
+		runners, err = runnerFactory.CreateByID(
+			step.RunnerID, step.Toolchain, step.ConfigRaw)
+	} else if step.Runner != "" {
+		runners, err = runnerFactory.CreateByKey(
+			runner.NewRegisterKey(node.Target.Stage, step.Runner),
+			step.Toolchain,
+			step.ConfigRaw,
+		)
+	}
+
+	if err != nil {
+		return nil, errors.AddContext(err,
+			"could not instantiate runner for target '%v'", node.Target.ID)
+	}
+
+	return runners, nil
+}
+
+// addRunnerTasks adds a task for each runner in `runners` to the subflow `sf`.
 func addRunnerTasks(
 	config config.IConfig,
 	toolchainDispatcher toolchain.IDispatcher,
-	runnerFactory factory.IFactory,
+	runners []factory.RunnerInstance,
 	rootDir string,
 	sf *taskflow.Subflow,
 	node *TargetNode,
 	step *step.Config,
 	stepIdx int,
-	opt *execOption,
-) error {
-	var runners []factory.RunnerInstance
-	{
-		var e error
-		if !step.Include.TagExpr.Matches(opt.Tags) {
-			log.Debugf(
-				"Target: '%v' -> step idx: '%v' excluded: expr '%v' "+
-					"does not match for tags '%q'",
-				node.Target.ID, stepIdx,
-				step.Include.TagExpr.String(), opt.Tags)
-
-			return nil
-		}
-
-		if step.RunnerID != "" {
-			runners, e = runnerFactory.CreateByID(
-				step.RunnerID, step.Toolchain, step.ConfigRaw)
-		} else if step.Runner != "" {
-			runners, e = runnerFactory.CreateByKey(
-				runner.NewRegisterKey(node.Target.Stage, step.Runner),
-				step.Toolchain,
-				step.ConfigRaw,
-			)
-		}
-
-		if e != nil {
-			return errors.AddContext(e,
-				"could not instantiate runner for target '%v'", node.Target.ID)
-		}
-	}
-
+) {
 	newTask := func(
 		name string,
 		logger log.ILog,
@@ -234,6 +248,4 @@ func addRunnerTasks(
 	for i := 1; i < len(runnerTasks); i++ {
 		runnerTasks[i].Succeed(runnerTasks[i-1])
 	}
-
-	return nil
 }
