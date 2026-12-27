@@ -442,7 +442,8 @@ func startPCMonitor(
 	return m, nil
 }
 
-// WaitTill checks if processes in the process compose are running.
+// WaitTill waits until all conditions `conds` have been fulfilled.
+// A condition which was fulfilled once stays fulfilled.
 //
 //nolint:gocognit
 func (pc *ProcessComposeCtx) WaitTill(
@@ -458,8 +459,10 @@ func (pc *ProcessComposeCtx) WaitTill(
 		return false, err
 	}
 
+	// Keep track of which conditions are fulfilled.
+	condsFulfilled := make([]bool, len(conds))
+
 	// Map to keep track of all procs.
-	condsFulfilled := 0
 	cache := make(map[string]pcState)
 
 	mon, err := startPCMonitor(log, &pc.CmdContext)
@@ -514,28 +517,40 @@ func (pc *ProcessComposeCtx) WaitTill(
 			}
 			cache[p.Name] = *p
 
-			abort := evalConditions(log, conds, p, &condsFulfilled)
+			abort := evalConditions(log, conds, p, condsFulfilled)
 			if abort {
 				return false, nil
 			}
 
-			if condsFulfilled == len(conds) {
+			fulfilledCount := countTrue(condsFulfilled)
+			if fulfilledCount == len(conds) {
 				log.Infof("All conditions fulfilled.")
 
 				return true, nil
 			}
 
 			log.Warnf("Not all conditions fulfilled: '%v/%v'",
-				condsFulfilled, len(conds))
+				fulfilledCount, len(conds))
 		}
 	}
+}
+
+// countTrue returns how many `values` are true.
+func countTrue(values []bool) (count int) {
+	for _, v := range values {
+		if v {
+			count++
+		}
+	}
+
+	return count
 }
 
 func evalConditions(
 	log log.ILog,
 	conds []ProcessCond,
 	p *pcState,
-	condsFulfilled *int,
+	condsFulfilled []bool,
 ) (abort bool) {
 	for i := range conds {
 		cond := &conds[i]
@@ -553,10 +568,10 @@ func evalConditions(
 			return true
 		case cond.State == ProcessRunning && p.Status == "running":
 			log.Infof("Process condition: '%s': 'running' fulfilled ✅.", p.Name)
-			*condsFulfilled += 1
+			condsFulfilled[i] = true
 		case cond.State == ProcessReady && p.IsReady == "ready":
 			log.Infof("Process condition: '%s': 'ready' fulfilled ✅.", p.Name)
-			*condsFulfilled += 1
+			condsFulfilled[i] = true
 		case cond.State == ProcessCompleted && p.Status == "completed":
 			// FIXME: Set that to completed once.
 			log.Error("Completed condition is not supported at the moment due to: " +
@@ -565,7 +580,7 @@ func evalConditions(
 			return true
 			// Uncomment: for fixme above.
 			// log.Infof("Process condition: '%s': 'completed' ✅", p.Name)
-			// condsFulfilled += 1
+			// condsFulfilled[i] = true
 		}
 	}
 
