@@ -5,6 +5,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -27,4 +30,5 @@ jobs:
             echo "=============================================================="
             git diff --name-only
             echo "=============================================================="
+            exit 1
           }
